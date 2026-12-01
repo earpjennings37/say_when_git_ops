@@ -24,6 +24,8 @@ spec:
           operator: NotIn
           values:
             - kube-system
+            - argocd
+            - kyverno
 
     resourceRules:
       - apiGroups:

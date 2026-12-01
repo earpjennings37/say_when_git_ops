@@ -13,6 +13,7 @@ metadata:
 spec:
   validationActions:
     - Audit
+  failurePolicy: Ignore
 
   evaluation:
     background:
