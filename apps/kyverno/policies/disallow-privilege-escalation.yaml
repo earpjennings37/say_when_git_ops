@@ -25,6 +25,8 @@ spec:
           operator: NotIn
           values:
             - kube-system
+            - argocd
+            - kyverno
             - falco
 
     resourceRules:
