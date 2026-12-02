@@ -1,0 +1,51 @@
+---
+# Purpose:
+# ExternalDNS keeps cleanup.im-your-huckleberry.com (Route 53, owned by
+# say_when_infra/bootstrap/dns) pointing at whatever NLB exists this
+# session. It reads hostnames from HTTPRoutes and the address from their
+# Gateway. AWS access: EKS Pod Identity (say_when_infra external-dns.tf),
+# limited to this one zone.
+#
+# Sources:
+# https://kubernetes-sigs.github.io/external-dns/latest/docs/tutorials/aws/
+# https://kubernetes-sigs.github.io/external-dns/latest/docs/sources/gateway-api/
+# https://kubernetes-sigs.github.io/external-dns/latest/docs/registry/txt/
+
+provider:
+  name: aws
+
+env:
+  - name: AWS_DEFAULT_REGION
+    value: us-east-1
+
+serviceAccount:
+  create: true
+  name: external-dns       # must match the Pod Identity association
+
+sources:
+  - gateway-httproute
+
+# Only ever touch records in this zone.
+domainFilters:
+  - cleanup.im-your-huckleberry.com
+
+# sync: create, update AND delete the records it owns (so teardown cleans up).
+policy: sync
+
+# Ownership markers: ExternalDNS only changes records it created. The ACM
+# validation CNAME in the same zone is never touched.
+registry: txt
+txtOwnerId: say-when-east
+# The marker lives at edns-a.cleanup... (a subdomain), which keeps it inside
+# the zone even for the zone's own apex name.
+txtPrefix: "edns-%{record_type}."
+
+interval: 1m
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    cpu: 100m
+    memory: 128Mi

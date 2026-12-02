@@ -1,9 +1,9 @@
 ---
 # Purpose:
-# Attach the app to the platform's say-when Gateway and choose which
-# paths are reachable from outside the cluster. /metrics is deliberately
-# NOT routed: Prometheus scrapes the Service directly (Fall #7), so the
-# public front door never exposes internal counters.
+# Attach the app to the platform's say-when Gateway (https listener only)
+# and allow-list the public paths. /c/ is the signed chore-link page that
+# phones open from email (Fall #4). /admin and /metrics are deliberately
+# NOT routed: internal only.
 #
 # Sources:
 # https://gateway-api.sigs.k8s.io/api-types/httproute/
@@ -25,13 +25,16 @@ spec:
       kind: Gateway
       name: say-when
       namespace: envoy-gateway-system
-      sectionName: http
+      sectionName: https
 
   hostnames:
-    - cleanup.local
+    - cleanup.im-your-huckleberry.com
 
   rules:
     - matches:
+        - path:
+            type: PathPrefix
+            value: /c/
         - path:
             type: PathPrefix
             value: /chores

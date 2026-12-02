@@ -61,7 +61,7 @@ spec:
       containers:
         - name: app
           # NEW tag: Fall #3 build with /admin/status (say_when_app ce7d608).
-          image: 026090519635.dkr.ecr.us-east-1.amazonaws.com/say-when-app:ce7d608c0ed0b24be0f9246f71cc08b53678d760
+          image: 026090519635.dkr.ecr.us-east-1.amazonaws.com/say-when-app:d1d27fd19e95bf4fc67d04206868dd72e2d59517
           imagePullPolicy: IfNotPresent
 
           env:
@@ -69,6 +69,8 @@ spec:
               value: /etc/say-when/chores.yaml
             - name: ADMIN_TOKEN_FILE                      # NEW
               value: /etc/say-when/secrets/admin_token
+            - name: LINK_KEY_FILE
+              value: /etc/say-when/secrets/link_signing_key
 
           ports:
             - name: http
@@ -125,3 +127,5 @@ spec:
             items:
               - key: admin_token
                 path: admin_token
+              - key: link_signing_key
+                path: link_signing_key
