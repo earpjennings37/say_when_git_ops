@@ -1,0 +1,43 @@
+---
+# Sources:
+# https://kubernetes-sigs.github.io/external-dns/latest/charts/external-dns/
+# https://argo-cd.readthedocs.io/en/stable/user-guide/multiple_sources/
+
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: external-dns
+  namespace: argocd
+  annotations:
+    # After Envoy Gateway (-2) installs the Gateway API CRDs it watches.
+    argocd.argoproj.io/sync-wave: "0"
+
+spec:
+  project: lab-platform
+
+  sources:
+    - repoURL: https://kubernetes-sigs.github.io/external-dns/
+      chart: external-dns
+      targetRevision: 1.24.0
+
+      helm:
+        releaseName: external-dns
+        valueFiles:
+          - $values/apps/external-dns/values.yaml
+
+    - repoURL: https://github.com/earpjennings37/say_when_git_ops.git
+      targetRevision: main
+      ref: values
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-dns
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

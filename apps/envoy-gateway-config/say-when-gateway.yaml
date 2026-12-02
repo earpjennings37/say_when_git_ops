@@ -1,14 +1,19 @@
 ---
 # Purpose:
-# Platform-owned front door for the Say When app. The platform owns the
-# listener and hostname; the app only attaches an HTTPRoute from its own
-# namespace. ClusterIP for now (no AWS load balancer, no cost); Fall #4
-# switches this EnvoyProxy to an NLB and adds HTTPS.
+# Platform-owned front door for the Say When app (Fall #4).
+#   - EnvoyProxy: an internet-facing NLB (AWS Load Balancer Controller).
+#     TLS ends at the NLB with the ACM certificate from
+#     say_when_infra/bootstrap/dns; Envoy receives plain HTTP in the VPC.
+#   - Gateway: https (443) for the app, http (80) only for the redirect.
+#   - HTTPRoute https-redirect: any http:// request -> 301 https://.
+#   - BackendTrafficPolicy: rate limit for everything behind the Gateway.
+# ExternalDNS points cleanup.im-your-huckleberry.com at this NLB.
 #
 # Sources:
-# https://gateway-api.sigs.k8s.io/api-types/gateway/
-# https://gateway-api.sigs.k8s.io/guides/multiple-ns/
 # https://gateway.envoyproxy.io/docs/tasks/operations/customize-envoyproxy/
+# https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+# https://gateway-api.sigs.k8s.io/guides/http-redirect-rewrite/
+# https://gateway.envoyproxy.io/docs/tasks/traffic/local-rate-limit/
 
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
@@ -23,7 +28,17 @@ spec:
     type: Kubernetes
     kubernetes:
       envoyService:
-        type: ClusterIP
+        type: LoadBalancer
+        # Handled by the AWS Load Balancer Controller, not the legacy
+        # in-tree cloud provider.
+        loadBalancerClass: service.k8s.aws/nlb
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+          service.beta.kubernetes.io/aws-load-balancer-ssl-cert: arn:aws:acm:us-east-1:026090519635:certificate/86a75c12-605e-4ad9-8946-8c0e86e96f1d
+          service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
+          service.beta.kubernetes.io/aws-load-balancer-backend-protocol: tcp
+          service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
       envoyDeployment:
         replicas: 1
         container:
@@ -59,14 +74,12 @@ spec:
       name: say-when-proxy
 
   listeners:
-    - name: http
+    # The NLB terminates TLS on 443 and forwards plain HTTP here.
+    # Only HTTPRoutes from the say-when namespace may attach.
+    - name: https
       protocol: HTTP
-      port: 80
-      hostname: cleanup.local
-
-      # Only HTTPRoutes from the say-when namespace may attach.
-      # kubernetes.io/metadata.name is set by Kubernetes on every
-      # namespace and can't be faked by another namespace.
+      port: 443
+      hostname: cleanup.im-your-huckleberry.com
       allowedRoutes:
         namespaces:
           from: Selector
@@ -76,3 +89,72 @@ spec:
         kinds:
           - group: gateway.networking.k8s.io
             kind: HTTPRoute
+
+    # Plain http:// exists only to redirect. Only the platform's own
+    # redirect route (this namespace) may attach.
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: cleanup.im-your-huckleberry.com
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: https-redirect
+  namespace: envoy-gateway-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  labels:
+    app.kubernetes.io/part-of: say-when
+
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: say-when
+      sectionName: http
+
+  hostnames:
+    - cleanup.im-your-huckleberry.com
+
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: say-when-rate-limit
+  namespace: envoy-gateway-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  labels:
+    app.kubernetes.io/part-of: say-when
+
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: say-when
+
+  # Local = counted inside this Envoy (1 replica), no Redis needed.
+  # 60 requests/minute for the whole front door: plenty for one family's
+  # chores, and a flood gets 429 before it reaches the app.
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        - limit:
+            requests: 60
+            unit: Minute

@@ -17,6 +17,7 @@ spec:
     - public.ecr.aws/karpenter
     - docker.io/envoyproxy
     - https://argoproj.github.io/argo-helm
+    - https://kubernetes-sigs.github.io/external-dns/
 
   destinations:
     - namespace: kube-system
@@ -32,6 +33,9 @@ spec:
       server: https://kubernetes.default.svc
 
     - namespace: argo-rollouts
+      server: https://kubernetes.default.svc
+
+    - namespace: external-dns
       server: https://kubernetes.default.svc
 
   clusterResourceWhitelist:
@@ -105,6 +109,10 @@ spec:
     # EnvoyProxy is an Envoy Gateway configuration resource.
     - group: gateway.envoyproxy.io
       kind: EnvoyProxy
+
+    # BackendTrafficPolicy is an Envoy Gateway configuration resource.
+    - group: gateway.envoyproxy.io
+      kind: BackendTrafficPolicy
 
     # Gateway defines the platform-owned network listener.
     - group: gateway.networking.k8s.io
