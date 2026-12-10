@@ -45,7 +45,8 @@ flowchart TD
 | Platform | `lab-platform` | Karpenter (CRDs + controller) | `public.ecr.aws/karpenter` | 1.14.1 |
 | | | Karpenter `EC2NodeClass` + `NodePool` | `apps/karpenter-config` | |
 | | | Envoy Gateway (Gateway API CRDs + controller) | `docker.io/envoyproxy` | v1.6.7 |
-| | | Envoy Gateway `GatewayClass` / `Gateway` | `apps/envoy-gateway-config` | |
+| | | Envoy Gateway `GatewayClass` / `Gateway`, plus the public `say-when` Gateway (NLB, HTTPS redirect, rate limit) | `apps/envoy-gateway-config` | |
+| | | ExternalDNS (Route 53 records for the app hostname) | `external-dns` | 1.24.0 |
 | | | Argo Rollouts | `argo-rollouts` | 2.43.11 |
 | | | Metrics Server | `metrics-server` | 3.12.0 |
 | | `default` | gp3 `StorageClass`, `monitoring` namespace | `applications/lab/platform` | |
@@ -133,12 +134,14 @@ The Thanos `objstore` Secret holds only the bucket name and region. Access comes
 ### Say When app
 ```mermaid
 flowchart LR
-    User["cleanup.local"] --> GW["Envoy Gateway<br/>say-when Gateway"] --> Route["HTTPRoute<br/>/chores, /version, /healthz, /docs"] --> App["say-when-app<br/>(say-when namespace)"]
+    Phone["Phone<br/>https://cleanup.im-your-huckleberry.com"] --> NLB["NLB<br/>(TLS ends here, ACM cert)"] --> GW["Envoy Gateway<br/>say-when Gateway<br/>(60 req/min)"] --> Route["HTTPRoute<br/>/c/, /chores, /version, /healthz, /docs"] --> App["say-when-app<br/>(say-when namespace)"]
+    EDNS["ExternalDNS"] -.->|Route 53 record| NLB
     SM["Secrets Manager<br/>say-when/app/settings"] --> ESO["External Secrets"] --> Secret["say-when-app-settings"] -->|mounted file| App
 ```
 - **Own AppProject (`lab-app`):** this repo only, the `say-when` namespace only, and a short allowlist of kinds (Deployment, Service, ConfigMap, HTTPRoute, SecretStore, ExternalSecret, NetworkPolicy).
-- **Own Gateway:** the `say-when` Gateway only accepts `HTTPRoute`s from the `say-when` namespace. `/metrics` and `/admin/status` are deliberately **not** routed.
-- **Admin token:** synced from Secrets Manager every minute and mounted read-only at `/etc/say-when/secrets/admin_token`. The app rereads it on each request, so rotation needs no restart.
+- **Own Gateway:** the `say-when` Gateway only accepts `HTTPRoute`s from the `say-when` namespace. `/metrics` and `/admin/*` are deliberately **not** routed.
+- **Public front door (Fall #4):** see Envoy Gateway below. `/c/` is the signed, expiring chore link a phone opens from email.
+- **Admin token and link signing key:** synced from Secrets Manager every minute and mounted read-only under `/etc/say-when/secrets/` (`admin_token`, `link_signing_key`). The app rereads them on each request, so rotation needs no restart.
 - **Signed images only:** see `verify-say-when-image` below.
 - **Default-deny network:** see network policies below.
 
@@ -175,7 +178,12 @@ The `monitoring` namespace is also **default-deny**. Only these paths are open: 
 One `NodePool` (`lab-arm64-spot`): ARM64 Spot only, `t`/`c`/`m` families, generation 4 and newer, 2–4 vCPU instances, capped at 8 vCPU / 32 GiB total, and it consolidates empty or underused nodes after 5 minutes. Nodes use a pinned AL2023 AMI (`al2023@v20261012`) with IMDSv2 required and encrypted gp3 root volumes.
 
 ### Envoy Gateway and Argo Rollouts
-- **Gateway API:** Envoy Gateway serves a ClusterIP `Gateway` on port 80. `gateway-demo` attaches an `HTTPRoute` to it. No public load balancer.
+- **Gateway API:** Envoy Gateway serves a ClusterIP `Gateway` on port 80. `gateway-demo` attaches an `HTTPRoute` to it.
+- **Public `say-when` Gateway (Fall #4):** the only thing exposed to the internet.
+  - An `EnvoyProxy` asks the AWS Load Balancer Controller (installed by Terraform in `say_when_infra`) for an internet-facing **NLB**. TLS ends at the NLB with the ACM certificate from `say_when_infra/bootstrap/dns`; Envoy gets plain HTTP inside the VPC.
+  - Listener `https` (443) serves `cleanup.im-your-huckleberry.com` and only takes routes from `say-when`. Listener `http` (80) exists only for the `https-redirect` route, a `301` to `https://`.
+  - A `BackendTrafficPolicy` sets a **local rate limit of 60 requests/minute** for the whole Gateway. Past that, Envoy answers `429` before the app sees the request.
+  - **ExternalDNS** reads the hostname from the `HTTPRoute` and points the Route 53 record at whichever NLB exists this session. It can only touch that one zone (`domainFilters`, Pod Identity role in `say_when_infra`).
 - **Canary (`rollouts-demo`):** 20% → manual approval → 40% → 60% → … with short pauses between steps.
 - **Blue-green (`rollouts-bluegreen`):** active and preview Services, and auto-promotion turned **off**, so you promote it yourself.
 
@@ -228,6 +236,12 @@ kubectl get policyreports -n say-when
 # Gateway API
 kubectl get gatewayclass,gateway -A && kubectl get httproute -A
 
+# Front door: NLB address, DNS, redirect and HTTPS
+kubectl get svc -n envoy-gateway-system -o wide
+kubectl logs -n external-dns deploy/external-dns --tail=20
+curl -sI http://cleanup.im-your-huckleberry.com/healthz     # 301 to https
+curl -s https://cleanup.im-your-huckleberry.com/healthz
+
 # Monitoring + metrics
 kubectl get pods -n monitoring
 kubectl top nodes
@@ -239,7 +253,8 @@ kubectl top nodes
 2. Wait for Argo CD, then check that `bootstrap-root` and `monitoring-root` are `Synced/Healthy`.
 3. Create the Grafana admin secret (see the infra README; it isn't stored in Git).
 4. Wait for every Application to reach `Synced/Healthy`, then run the checks above.
-5. When you're done, `terraform destroy`. Nothing here keeps costing money once the cluster is gone, apart from S3 data and ECR images.
+5. When you're done, **delete the NLB first**: remove the `say-when` Gateway (or turn off auto-sync and delete its `LoadBalancer` Service) and wait until the load balancer is gone from AWS. The NLB is created by the Load Balancer Controller, not Terraform, so a `destroy` that removes the controller first leaves the NLB and its security groups behind and blocks the VPC delete.
+6. Then `terraform destroy`. Nothing here keeps costing money once the cluster is gone, apart from S3 data and ECR images.
 
 Only turn off pruning temporarily, for example while moving a resource from one Application to another.
 
