@@ -5,10 +5,15 @@
 # from a Secret synced by External Secrets, both mounted as files that
 # the app re-reads on every request (live updates, no restart).
 #
+# Fall #5: the app signs photo uploads with its Pod Identity role
+# (say_when_infra app-photos.tf). EKS injects the credential settings
+# into the pod at creation; PHOTO_BUCKET says which bucket to sign for.
+#
 # Sources:
 # https://kubernetes.io/docs/concepts/workloads/controllers/deployment/
 # https://kubernetes.io/docs/tasks/configure-pod-container/security-context/
 # https://kubernetes.io/docs/concepts/configuration/secret/#using-secrets-as-files-from-a-pod
+# https://docs.aws.amazon.com/eks/latest/userguide/pod-id-how-it-works.html
 
 apiVersion: apps/v1
 kind: Deployment
@@ -60,8 +65,8 @@ spec:
 
       containers:
         - name: app
-          # NEW tag: Fall #3 build with /admin/status (say_when_app ce7d608).
-          image: 026090519635.dkr.ecr.us-east-1.amazonaws.com/say-when-app:d1d27fd19e95bf4fc67d04206868dd72e2d59517
+          # Fall #5 build: upload page + presigned POST (say_when_app PR #8).
+          image: 026090519635.dkr.ecr.us-east-1.amazonaws.com/say-when-app:03932a052c6fcdcd7b815e0950968838e6c1d45f
           imagePullPolicy: IfNotPresent
 
           env:
@@ -71,6 +76,12 @@ spec:
               value: /etc/say-when/secrets/admin_token
             - name: LINK_KEY_FILE
               value: /etc/say-when/secrets/link_signing_key
+            # NEW (Fall #5): where the app signs uploads for.
+            # Must match photo_bucket_name in HCP (say_when_data + say_when_infra).
+            - name: PHOTO_BUCKET
+              value: say-when-photos-026090519635-us-east-1
+            - name: AWS_REGION
+              value: us-east-1
 
           ports:
             - name: http
@@ -95,10 +106,10 @@ spec:
           resources:
             requests:
               cpu: 25m
-              memory: 64Mi
+              memory: 96Mi      # NEW: boto3/botocore add ~40-60Mi when loaded
             limits:
               cpu: 250m
-              memory: 192Mi
+              memory: 256Mi
 
           securityContext:
             allowPrivilegeEscalation: false

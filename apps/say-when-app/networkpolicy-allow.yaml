@@ -3,11 +3,16 @@
 # The only traffic say-when allows:
 #   1. Envoy proxy pods for the say-when Gateway -> app on 8080
 #   2. All say-when pods -> cluster DNS (CoreDNS) on 53
+#   3. The app -> EKS Pod Identity agent on 80 (Fall #5, AWS credentials)
 # Prometheus scraping is added in Fall #7.
+#
+# The app never calls S3: it only signs uploads, and the phone talks to
+# S3 directly. So the only AWS-bound egress is the credential fetch.
 #
 # Sources:
 # https://kubernetes.io/docs/concepts/services-networking/network-policies/
 # https://gateway.envoyproxy.io/docs/
+# https://docs.aws.amazon.com/eks/latest/userguide/pod-id-how-it-works.html
 
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -63,3 +68,29 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-pod-identity-agent
+  namespace: say-when
+  labels:
+    app.kubernetes.io/part-of: say-when
+
+spec:
+  # Only the app pods, not everything in the namespace.
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: say-when-app
+  policyTypes:
+    - Egress
+  egress:
+    # The Pod Identity agent runs on every node at this link-local address.
+    # boto3 calls it (AWS_CONTAINER_CREDENTIALS_FULL_URI) for short-lived keys.
+    - to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+      ports:
+        - protocol: TCP
+          port: 80
